@@ -780,5 +780,15 @@ mod tests {
         assert_eq!(document.nodes[3].kind, RvtNodeKind::Storey);
         assert_eq!(document.nodes[3].parent_index, Some(2));
         assert_eq!(document.nodes[3].global_id, None);
+        let metadata = document.nodes[0].properties.iter()
+            .find(|property| property.name == "source_model_metadata_json")
+            .expect("document-level source metadata must be retained");
+        assert!(matches!(
+            &metadata.value,
+            RvtPropertyValue::String(payload)
+                if payload.contains("\\"classifications\\"")
+                    && payload.contains("\\"site_reference\\"")
+                    && payload.contains("\\"port_joins_left_out\\"")
+        ));
     }
 }
