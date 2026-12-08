@@ -356,6 +356,12 @@ pub fn convert_ifc_model(
             } else {
                 None
             };
+            if geometry_index.is_none() && representation_map_index.is_some() {
+                parser_diagnostics.push(format!(
+                    "BuildingElement entity {entity_index} references missing RepresentationMap index {:?}",
+                    representation_map_index
+                ));
+            }
 
             if let Some(geometry_index) = geometry_index {
                 let transform = element_transform(*location_feet, *rotation_radians);
@@ -485,7 +491,11 @@ fn convert_shape(
             flatten_triangles(triangles),
             "TRIANGULATED_FACE_SET".to_string(),
         ),
-        _ => (Vec::new(), Vec::new(), format!("{shape:?}").split_whitespace().next().unwrap_or("NATIVE_SHAPE").to_string()),
+        _ => (
+            Vec::new(),
+            Vec::new(),
+            format!("{shape:?}").split(['{', '(']).next().unwrap_or("NATIVE_SHAPE").to_string(),
+        ),
     };
     let native_shape_payload = match mapping_origin {
         Some(origin) => serde_json::to_string(&serde_json::json!({
