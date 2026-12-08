@@ -579,6 +579,12 @@ pub fn convert_ifc_model(
     for (index, entity) in model.entities.iter().enumerate() {
         let mut add = |kind: RelationshipKind, source_kind: &str, directionality: RelationshipDirectionality,
                        endpoints: Vec<RvtRelationshipEndpoint>| {
+            if endpoints.len() < 2 {
+                parser_diagnostics.push(format!(
+                    "IFC relationship {source_kind} at entity {index} has fewer than two recovered endpoints; source record remains in metadata only"
+                ));
+                return;
+            }
             relationships.push(RvtRelationshipRecord {
                 source_entity_index: index,
                 kind,
