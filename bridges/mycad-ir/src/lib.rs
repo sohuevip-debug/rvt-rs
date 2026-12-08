@@ -663,4 +663,27 @@ mod tests {
         assert!((color[2] - 0x33 as f32 / 255.0).abs() < 1.0e-6);
         assert!((color[3] - 0.75).abs() < 1.0e-6);
     }
+
+    #[test]
+    fn preserves_project_site_building_storey_hierarchy() {
+        let mut model = IfcModel::default();
+        model.project_name = Some("Campus".into());
+        model.global_ids.project = Some("project-guid".into());
+        model.global_ids.site = Some("site-guid".into());
+        model.global_ids.building = Some("building-guid".into());
+        model.building_storeys.push(rvt::ifc::Storey {
+            name: "Level 01".into(),
+            elevation_feet: 12.0,
+        });
+
+        let document = convert_ifc_model(&model, "campus.rvt", None, None);
+        assert_eq!(document.nodes.len(), 4);
+        assert_eq!(document.nodes[1].kind, RvtNodeKind::Site);
+        assert_eq!(document.nodes[1].parent_index, Some(0));
+        assert_eq!(document.nodes[2].kind, RvtNodeKind::Building);
+        assert_eq!(document.nodes[2].parent_index, Some(1));
+        assert_eq!(document.nodes[3].kind, RvtNodeKind::Storey);
+        assert_eq!(document.nodes[3].parent_index, Some(2));
+        assert_eq!(document.nodes[3].global_id, None);
+    }
 }
