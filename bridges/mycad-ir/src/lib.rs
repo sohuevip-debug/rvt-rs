@@ -49,6 +49,7 @@ pub fn convert_ifc_model(
     source_version: Option<String>,
 ) -> RvtNormalizedDocument {
     let file_name = file_name.into();
+    let source_version = source_version.or_else(|| model.global_ids.revit_version.map(|value| value.to_string()));
     let mut nodes = Vec::new();
     let mut geometries = Vec::new();
     let mut placements = Vec::new();
