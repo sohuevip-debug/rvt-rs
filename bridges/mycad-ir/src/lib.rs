@@ -3,6 +3,8 @@
 //! This is not a native Revit object-model adapter. It preserves the recovery
 //! boundary and source diagnostics exposed by rvt-rs.
 
+use std::collections::BTreeMap;
+
 use mycad_ir::rvt::{
     RvtGeometryRecord, RvtMaterialRecord, RvtNodeKind, RvtNodeRecord,
     RvtNormalizedDocument, RvtPlacementRecord, RvtPropertyRecord, RvtPropertyValue,
@@ -154,6 +156,28 @@ pub fn convert_ifc_model(
         ));
     }
 
+    // Build explicit reusable type nodes from the ElementId → type ElementId
+    // table. `type_guid` on BuildingElement is the Revit ElementId string
+    // (the IFC Tag), despite its historical field name.
+    let mut type_nodes_by_id = BTreeMap::<u32, usize>::new();
+    for type_id in model.element_type_ids.values().copied() {
+        if type_nodes_by_id.contains_key(&type_id) { continue; }
+        let node_index = nodes.len();
+        type_nodes_by_id.insert(type_id, node_index);
+        nodes.push(RvtNodeRecord {
+            element_id: Some(type_id as u64),
+            global_id: model.global_ids.types.get(&type_id).cloned(),
+            name: format!("Revit Type {type_id}"),
+            kind: RvtNodeKind::ElementType,
+            parent_index: Some(project_index),
+            definition_index: None,
+            transform: Transform::IDENTITY,
+            ifc_type: Some("RevitElementType".into()),
+            predefined_type: None,
+            properties: Vec::new(),
+        });
+    }
+
     // One IR source node per IFC entity index for the building elements.
     // Non-element relationships are retained as native diagnostics below;
     // they are not silently interpreted as transform-parent relationships.
@@ -181,6 +205,10 @@ pub fn convert_ifc_model(
                 .and_then(|value| storey_nodes.get(value).copied())
                 .or(Some(project_index));
             let global_id = model.global_ids.elements.get(&entity_index).cloned();
+            let element_id = type_guid.as_deref().and_then(|value| value.parse::<u32>().ok());
+            let definition_index = element_id
+                .and_then(|id| model.element_type_ids.get(&id))
+                .and_then(|type_id| type_nodes_by_id.get(type_id).copied());
             let mut properties = property_set
                 .as_ref()
                 .map(convert_property_set)
@@ -190,11 +218,11 @@ pub fn convert_ifc_model(
                 name: "ifc_entity_index".into(),
                 value: RvtPropertyValue::Unsigned(entity_index as u64),
             });
-            if let Some(type_guid) = type_guid {
+            if let Some(tag) = type_guid {
                 properties.push(RvtPropertyRecord {
                     set_name: Some("IFC".into()),
-                    name: "type_guid".into(),
-                    value: RvtPropertyValue::String(type_guid.clone()),
+                    name: "element_tag".into(),
+                    value: RvtPropertyValue::String(tag.clone()),
                 });
             }
             if let Some(material) = material_index {
@@ -212,12 +240,12 @@ pub fn convert_ifc_model(
                 });
             }
             nodes.push(RvtNodeRecord {
-                element_id: None,
+                element_id: element_id.map(u64::from),
                 global_id,
                 name: name.clone(),
                 kind: RvtNodeKind::Element,
                 parent_index,
-                definition_index: None,
+                definition_index,
                 transform: Transform::IDENTITY,
                 ifc_type: Some(ifc_type.clone()),
                 predefined_type: predefined_type.clone(),
