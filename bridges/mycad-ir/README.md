@@ -44,23 +44,23 @@ The first conversion pass is now present in `src/lib.rs`:
 
 - [x] Isolated bridge package with its own Cargo workspace boundary; the root `rvt` crate does not depend on MYcad IR.
 - [x] `convert_ifc_model` and `convert_export_result` entry points.
-- [x] Project/storey/element nodes, IFC type records retained as groups, and reusable Revit type nodes built from `element_type_ids`; GlobalIds are applied where indexed by the exporter, storey elevations remain properties, and IFC entity-index provenance is retained.
+- [x] Project/site/building/storey/element nodes where spatial GlobalIds are available, IFC type records retained as groups, and reusable Revit type nodes built from `element_type_ids`; storey elevations remain properties, and IFC entity-index provenance is retained.
 - [x] Element placement as a column-major Z-yaw + project-space translation; storey nodes remain identity to avoid double-applying elevation.
 - [x] Triangle extraction for `FacetedBrep` and `TriangulatedFaceSet`.
 - [x] Shared `RepresentationMap` geometry with a separate placement per referencing element; mapping-origin translation is inverted in the placement.
 - [x] Non-mesh solid/extrusion payload preservation, material RGB/transparency mapping, and exporter diagnostics serialization.
-- [x] Host references and aggregate relationships retained as source properties/diagnostics rather than guessed hierarchy transforms.
-- [x] Basic helper tests for transforms, triangle order and material channel decoding (added, not run).
+- [x] Host references and aggregate relationships retained as source properties/diagnostics rather than guessed hierarchy transforms; storey properties, material layer/profile set definitions, opening-cut/filler metadata, and body-piece entity references are retained as serialized properties.
+- [x] Basic helper tests for transforms, triangle order and material channel decoding, plus a project/site/building/storey hierarchy regression test (added, not run).
 
 ## Known gaps in this first pass
 
 - `BuildingElement.type_guid` is parsed as a Revit ElementId only when its string is numeric; the original tag string and IFC entity index are also retained. If it is not numeric, the bridge does not fabricate an ElementId.
 - Revit type nodes are linked through `element_type_ids` where a numeric ElementId is available, and `type_property_sets` are attached. The actual human-readable Revit type name is still unavailable on this join; IFC `BuildingElementType` / `TypeObject` records are retained separately as groups.
 - Scalar dimensional/physical values, counts and enumerations map to float/integer/string-array properties. Heterogeneous nested lists still fall back to their debug representation and need a richer IR property-value model.
-- Layer/profile material set definitions are not yet mapped to dedicated IR records; available layer runs and layer-usage records are retained as serialized properties. Connector/port/system relationships, spaces, openings, and classification records remain unmapped.
+- Layer/profile material set definitions, layer runs and layer-usage records are retained as serialized properties, not yet mapped to dedicated IR material-layer/profile records. Opening-cut/filler metadata is retained, but opening geometry and semantic opening nodes are not yet normalized. Connector/port/system relationships, spaces, and classification records remain unmapped.
 - Faceted BRep is currently imported as a triangle mesh, not as exact IR B-Rep topology. The exporter does not supply per-triangle source face IDs through this path.
 - Extrusions, revolutions, booleans, sweeps and other non-triangle shapes are retained as JSON native payloads; they are not evaluated, tessellated or editable in IR.
-- Mapping-origin handling currently covers translation only; non-identity orientation/scale is not represented by the present `RepresentationMap` model.
+- Mapping-origin handling currently applies translation only; non-identity orientation/scale is not represented by the present `RepresentationMap` model.
 - Real RVT fixture coverage is still pending.
 
 The bridge is an initial, honest recovery adapter—not a claim of complete Revit fidelity. Compile and tests have not been run. Run them only when explicitly authorized.
