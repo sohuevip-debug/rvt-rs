@@ -945,5 +945,12 @@ mod tests {
                     && payload.contains("\\"System\\"")
                     && payload.contains("\\"PIPING\\"")
         ));
+        assert_eq!(document.relationships.len(), 3);
+        assert_eq!(document.relationships[0].source_kind, "PortConnection");
+        assert_eq!(document.relationships[0].kind, RelationshipKind::Connection);
+        assert_eq!(document.relationships[0].directionality, RelationshipDirectionality::Undirected);
+        assert_eq!(document.relationships[1].source_kind, "Port");
+        assert_eq!(document.relationships[2].source_kind, "System");
+        assert_eq!(document.relationships[2].kind, RelationshipKind::Membership);
     }
 }
