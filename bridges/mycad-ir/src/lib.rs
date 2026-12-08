@@ -3,8 +3,6 @@
 //! This is not a native Revit object-model adapter. It preserves the recovery
 //! boundary and source diagnostics exposed by rvt-rs.
 
-use std::collections::BTreeMap;
-
 use mycad_ir::rvt::{
     RvtGeometryRecord, RvtMaterialRecord, RvtNodeKind, RvtNodeRecord,
     RvtNormalizedDocument, RvtPlacementRecord, RvtPropertyRecord, RvtPropertyValue,
@@ -96,12 +94,9 @@ pub fn convert_ifc_model(
 
     // Type objects are retained as definitions, but only linked to instances
     // where the source model exposes an unambiguous type relationship.
-    let mut type_node_by_name = BTreeMap::<String, usize>::new();
     for entity in &model.entities {
         match entity {
             IfcEntity::BuildingElementType { ifc_type, name, description } => {
-                let index = nodes.len();
-                type_node_by_name.insert(name.clone(), index);
                 nodes.push(RvtNodeRecord {
                     element_id: None,
                     global_id: None,
@@ -189,6 +184,11 @@ pub fn convert_ifc_model(
                 .as_ref()
                 .map(convert_property_set)
                 .unwrap_or_default();
+            properties.push(RvtPropertyRecord {
+                set_name: Some("rvt-rs.source".into()),
+                name: "ifc_entity_index".into(),
+                value: RvtPropertyValue::Unsigned(entity_index as u64),
+            });
             if let Some(type_guid) = type_guid {
                 properties.push(RvtPropertyRecord {
                     set_name: Some("IFC".into()),
@@ -203,16 +203,13 @@ pub fn convert_ifc_model(
                     value: RvtPropertyValue::Unsigned(*host as u64),
                 });
             }
-            let definition_index = type_guid
-                .as_ref()
-                .and_then(|guid| type_node_by_name.get(guid).copied());
             nodes.push(RvtNodeRecord {
                 element_id: None,
                 global_id,
                 name: name.clone(),
                 kind: RvtNodeKind::Element,
                 parent_index,
-                definition_index,
+                definition_index: None,
                 transform: Transform::IDENTITY,
                 ifc_type: Some(ifc_type.clone()),
                 predefined_type: predefined_type.clone(),
