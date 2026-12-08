@@ -8,8 +8,10 @@ use std::collections::BTreeMap;
 use mycad_ir::rvt::{
     RvtGeometryRecord, RvtMaterialRecord, RvtNodeKind, RvtNodeRecord,
     RvtAdapter, RvtNormalizedDocument, RvtPlacementRecord, RvtPropertyRecord, RvtPropertyValue,
+    RvtRelationshipEndpoint, RvtRelationshipRecord, RvtRelationshipTarget,
 };
 use mycad_ir::{Transform, UnitSystem};
+use mycad_ir::relationships::{RelationshipDirectionality, RelationshipKind};
 use rvt::ifc::entities::{BrepTriangle, IfcEntity, PropertySet, PropertyValue, SolidShape};
 use rvt::ifc::{ExportOptions, ExportResult, ExportRun, IfcModel};
 
@@ -571,14 +573,71 @@ pub fn convert_ifc_model(
         }
     }
 
-    // Preserve relationships and exporter-only records that are not yet
-    // normalized into the IR hierarchy. The bridge intentionally does not
-    // infer relative transforms from host/aggregate links.
+    // Preserve source relationships in the common semantic relationship
+    // carrier. These links never alter spatial parent/child transforms.
+    let mut relationships = Vec::new();
     for (index, entity) in model.entities.iter().enumerate() {
+        let mut add = |kind: RelationshipKind, source_kind: &str, directionality: RelationshipDirectionality,
+                       endpoints: Vec<RvtRelationshipEndpoint>| {
+            relationships.push(RvtRelationshipRecord {
+                source_entity_index: index,
+                kind,
+                source_kind: source_kind.into(),
+                directionality,
+                endpoints,
+            });
+        };
         match entity {
-            IfcEntity::Aggregate { whole, parts } => parser_diagnostics.push(format!(
-                "IFC aggregate relationship at entity {index}: whole={whole}, parts={parts:?}"
-            )),
+            IfcEntity::Aggregate { whole, parts } => {
+                let mut endpoints = vec![relationship_endpoint("whole", *whole, None, &entity_node_indices)];
+                endpoints.extend(parts.iter().map(|part| relationship_endpoint("part", *part, None, &entity_node_indices)));
+                add(RelationshipKind::Decomposition, "Aggregate", RelationshipDirectionality::Directed, endpoints);
+            }
+            IfcEntity::PortConnection { a, a_id, a_index, b, b_id, b_index } => {
+                add(RelationshipKind::Connection, "PortConnection", RelationshipDirectionality::Undirected, vec![
+                    relationship_endpoint("connector_a", *a, Some(format!("element_id={a_id};connector_index={a_index}")), &entity_node_indices),
+                    relationship_endpoint("connector_b", *b, Some(format!("element_id={b_id};connector_index={b_index}")), &entity_node_indices),
+                ]);
+            }
+            IfcEntity::Port { element, id, index: port_index, .. } => {
+                add(RelationshipKind::Ownership, "Port", RelationshipDirectionality::Directed, vec![
+                    relationship_endpoint("owner", *element, None, &entity_node_indices),
+                    source_endpoint("port", index, Some(format!("element_id={id};connector_index={port_index}"))),
+                ]);
+            }
+            IfcEntity::System { id, members, .. } => {
+                let mut endpoints = vec![source_endpoint("system", index, Some(format!("system_id={id}")))];
+                endpoints.extend(members.iter().map(|member| relationship_endpoint("member", *member, None, &entity_node_indices)));
+                add(RelationshipKind::Membership, "System", RelationshipDirectionality::Directed, endpoints);
+            }
+            IfcEntity::VoidOpening { host, .. }
+            | IfcEntity::WallProfileOpening { host, .. }
+            | IfcEntity::HostedCutOpening { host, .. }
+            | IfcEntity::WallCutOpening { host, .. }
+            | IfcEntity::WallProfilePocket { host, .. } => {
+                let source_kind = match entity {
+                    IfcEntity::VoidOpening { .. } => "VoidOpening",
+                    IfcEntity::WallProfileOpening { .. } => "WallProfileOpening",
+                    IfcEntity::HostedCutOpening { .. } => "HostedCutOpening",
+                    IfcEntity::WallCutOpening { .. } => "WallCutOpening",
+                    _ => "WallProfilePocket",
+                };
+                add(RelationshipKind::Voids, source_kind, RelationshipDirectionality::Directed, vec![
+                    relationship_endpoint("host", *host, None, &entity_node_indices),
+                    source_endpoint("opening", index, None),
+                ]);
+            }
+            IfcEntity::SpaceContainment { space, elements } => {
+                let mut endpoints = vec![source_endpoint("space", *space, None)];
+                endpoints.extend(elements.iter().map(|element| relationship_endpoint("contained_element", *element, None, &entity_node_indices)));
+                add(RelationshipKind::Containment, "SpaceContainment", RelationshipDirectionality::Directed, endpoints);
+            }
+            IfcEntity::CutterOpeningSet { element, .. } => {
+                add(RelationshipKind::Ownership, "CutterOpeningSet", RelationshipDirectionality::Directed, vec![
+                    relationship_endpoint("cutter", *element, None, &entity_node_indices),
+                    source_endpoint("opening_properties", index, None),
+                ]);
+            }
             IfcEntity::ElementPropertySet { element, set } => {
                 if let Some(node_index) = entity_node_indices.get(*element).and_then(|v| *v) {
                     nodes[node_index].properties.extend(convert_property_set(set));
@@ -598,7 +657,28 @@ pub fn convert_ifc_model(
         geometries,
         placements,
         materials,
+        relationships,
         parser_diagnostics,
+    }
+}
+
+fn relationship_endpoint(
+    role: &str,
+    entity_index: usize,
+    qualifier: Option<String>,
+    entity_node_indices: &[Option<usize>],
+) -> RvtRelationshipEndpoint {
+    let target = entity_node_indices.get(entity_index).and_then(|value| *value)
+        .map(RvtRelationshipTarget::NodeIndex)
+        .unwrap_or(RvtRelationshipTarget::SourceEntityIndex(entity_index));
+    RvtRelationshipEndpoint { role: role.into(), target, qualifier }
+}
+
+fn source_endpoint(role: &str, entity_index: usize, qualifier: Option<String>) -> RvtRelationshipEndpoint {
+    RvtRelationshipEndpoint {
+        role: role.into(),
+        target: RvtRelationshipTarget::SourceEntityIndex(entity_index),
+        qualifier,
     }
 }
 
