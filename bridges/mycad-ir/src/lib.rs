@@ -9,6 +9,8 @@ use mycad_ir::rvt::{
     RvtGeometryRecord, RvtMaterialRecord, RvtNodeKind, RvtNodeRecord,
     RvtAdapter, RvtNormalizedDocument, RvtPlacementRecord, RvtPropertyRecord, RvtPropertyValue,
     RvtRelationshipEndpoint, RvtRelationshipRecord, RvtRelationshipTarget,
+    RvtMaterialCompositionEntry, RvtMaterialCompositionKind, RvtMaterialCompositionOwner,
+    RvtMaterialCompositionRecord,
 };
 use mycad_ir::{Transform, UnitSystem};
 use mycad_ir::relationships::{RelationshipDirectionality, RelationshipKind};
@@ -663,6 +665,98 @@ pub fn convert_ifc_model(
         }
     }
 
+    // Promote the recovered compound material sets to parser-neutral records.
+    // Their set identity and ordered members are retained independently of
+    // element display-material overrides.
+    let mut material_compositions = Vec::new();
+    for (set_index, set) in model.material_layer_sets.iter().enumerate() {
+        let owners = model.entities.iter().enumerate().filter_map(|(entity_index, entity)| {
+            match entity {
+                IfcEntity::BuildingElement { material_layer_set_index: Some(index), .. }
+                    if *index == set_index =>
+                {
+                    entity_node_indices.get(entity_index).and_then(|value| *value).map(|node_index| {
+                        RvtMaterialCompositionOwner {
+                            node_index,
+                            qualifier: model.material_layer_usages.get(&entity_index)
+                                .and_then(|usage| serde_json::to_string(usage).ok()),
+                        }
+                    })
+                }
+                _ => None,
+            }
+        }).collect();
+        let entries = set.layers.iter().enumerate().filter_map(|(ordinal, layer)| {
+            layer.material_index.map(|material_index| RvtMaterialCompositionEntry {
+                material_index,
+                ordinal,
+                name: layer.name.clone(),
+                qualifier: Some(format!("thickness_feet={}", layer.thickness_feet)),
+            })
+        }).collect();
+        material_compositions.push(RvtMaterialCompositionRecord {
+            source_key: set_index.to_string(),
+            kind: RvtMaterialCompositionKind::LayerSet,
+            name: Some(set.name.clone()),
+            description: set.description.clone(),
+            owners,
+            entries,
+        });
+    }
+    for (set_index, set) in model.material_profile_sets.iter().enumerate() {
+        let owners = model.entities.iter().enumerate().filter_map(|(entity_index, entity)| {
+            match entity {
+                IfcEntity::BuildingElement { material_profile_set_index: Some(index), .. }
+                    if *index == set_index =>
+                {
+                    entity_node_indices.get(entity_index).and_then(|value| *value).map(|node_index| {
+                        RvtMaterialCompositionOwner { node_index, qualifier: None }
+                    })
+                }
+                _ => None,
+            }
+        }).collect();
+        let entries = set.profiles.iter().enumerate().map(|(ordinal, profile)| {
+            RvtMaterialCompositionEntry {
+                material_index: profile.material_index,
+                ordinal,
+                name: Some(profile.profile_name.clone()),
+                qualifier: serde_json::to_string(profile).ok(),
+            }
+        }).collect();
+        material_compositions.push(RvtMaterialCompositionRecord {
+            source_key: set_index.to_string(),
+            kind: RvtMaterialCompositionKind::ProfileSet,
+            name: Some(set.name.clone()),
+            description: set.description.clone(),
+            owners,
+            entries,
+        });
+    }
+    for (set_index, set) in model.material_constituent_sets.iter().enumerate() {
+        let owners = set.elements.iter().filter_map(|entity_index| {
+            entity_node_indices.get(*entity_index).and_then(|value| *value).map(|node_index| {
+                RvtMaterialCompositionOwner { node_index, qualifier: None }
+            })
+        }).collect();
+        let entries = set.material_indices.iter().enumerate().map(|(ordinal, material_index)| {
+            RvtMaterialCompositionEntry {
+                material_index: *material_index,
+                ordinal,
+                name: set.names.get(ordinal).cloned().filter(|name| !name.is_empty()),
+                qualifier: None,
+            }
+        }).collect();
+        material_compositions.push(RvtMaterialCompositionRecord {
+            source_key: set_index.to_string(),
+            kind: RvtMaterialCompositionKind::ConstituentSet,
+            name: None,
+            description: None,
+            owners,
+            entries,
+        });
+    }
+
     RvtNormalizedDocument {
         file_name,
         source_path,
@@ -673,6 +767,7 @@ pub fn convert_ifc_model(
         geometries,
         placements,
         materials,
+        material_compositions,
         relationships,
         parser_diagnostics,
     }
