@@ -1,0 +1,412 @@
+//! Isolated bridge from rvt-rs's IFC-oriented recovered model to MYcad IR.
+//!
+//! This is not a native Revit object-model adapter. It preserves the recovery
+//! boundary and source diagnostics exposed by rvt-rs.
+
+use std::collections::BTreeMap;
+
+use mycad_ir::rvt::{
+    RvtGeometryRecord, RvtMaterialRecord, RvtNodeKind, RvtNodeRecord,
+    RvtNormalizedDocument, RvtPlacementRecord, RvtPropertyRecord, RvtPropertyValue,
+};
+use mycad_ir::{Transform, UnitSystem};
+use rvt::ifc::entities::{BrepTriangle, IfcEntity, PropertySet, PropertyValue, SolidShape};
+use rvt::ifc::{ExportResult, IfcModel};
+
+/// Converts an rvt-rs export result into the parser-neutral MYcad RVT DTO.
+///
+/// The IFC model is an exporter recovery product, not the native Revit database
+/// graph. Diagnostics are copied into the DTO so downstream imports can
+/// distinguish recovered content from omitted or approximated source content.
+pub fn convert_export_result(
+    result: &ExportResult,
+    file_name: impl Into<String>,
+    source_path: Option<String>,
+    source_version: Option<String>,
+) -> RvtNormalizedDocument {
+    let mut document = convert_ifc_model(
+        &result.model,
+        file_name,
+        source_path,
+        source_version,
+    );
+    if let Ok(json) = serde_json::to_string(&result.diagnostics) {
+        document.parser_diagnostics.push(format!("rvt-rs ExportDiagnostics: {json}"));
+    } else {
+        document.parser_diagnostics.push(
+            "rvt-rs ExportDiagnostics could not be serialized; structured diagnostics unavailable".into(),
+        );
+    }
+    document
+}
+
+/// Converts the public IFC-oriented recovery model without invoking the IFC
+/// writer. Geometry remains in Revit internal feet and local shape coordinates.
+pub fn convert_ifc_model(
+    model: &IfcModel,
+    file_name: impl Into<String>,
+    source_path: Option<String>,
+    source_version: Option<String>,
+) -> RvtNormalizedDocument {
+    let file_name = file_name.into();
+    let mut nodes = Vec::new();
+    let mut geometries = Vec::new();
+    let mut placements = Vec::new();
+    let materials = model.materials.iter().map(convert_material).collect::<Vec<_>>();
+    let mut parser_diagnostics = Vec::new();
+
+    let project_name = model.project_name.clone();
+    nodes.push(RvtNodeRecord {
+        element_id: None,
+        global_id: model.global_ids.project.clone(),
+        name: project_name.clone().unwrap_or_else(|| "Revit Project".into()),
+        kind: RvtNodeKind::Project,
+        parent_index: None,
+        definition_index: None,
+        transform: Transform::IDENTITY,
+        ifc_type: Some("IfcProject".into()),
+        predefined_type: None,
+        properties: Vec::new(),
+    });
+    let project_index = 0usize;
+
+    // Storey elevation is retained as a property, not as a parent transform:
+    // element locations below are already in project coordinates.
+    let mut storey_nodes = Vec::with_capacity(model.building_storeys.len());
+    for (index, storey) in model.building_storeys.iter().enumerate() {
+        let node_index = nodes.len();
+        storey_nodes.push(node_index);
+        nodes.push(RvtNodeRecord {
+            element_id: None,
+            global_id: model.global_ids.storeys.get(&index).cloned(),
+            name: storey.name.clone(),
+            kind: RvtNodeKind::Storey,
+            parent_index: Some(project_index),
+            definition_index: None,
+            transform: Transform::IDENTITY,
+            ifc_type: Some("IfcBuildingStorey".into()),
+            predefined_type: None,
+            properties: vec![RvtPropertyRecord {
+                set_name: Some("rvt-rs".into()),
+                name: "elevation_feet".into(),
+                value: RvtPropertyValue::Float(storey.elevation_feet),
+            }],
+        });
+    }
+
+    // Type objects are retained as definitions, but only linked to instances
+    // where the source model exposes an unambiguous type relationship.
+    let mut type_node_by_name = BTreeMap::<String, usize>::new();
+    for entity in &model.entities {
+        match entity {
+            IfcEntity::BuildingElementType { ifc_type, name, description } => {
+                let index = nodes.len();
+                type_node_by_name.insert(name.clone(), index);
+                nodes.push(RvtNodeRecord {
+                    element_id: None,
+                    global_id: None,
+                    name: name.clone(),
+                    kind: RvtNodeKind::ElementType,
+                    parent_index: Some(project_index),
+                    definition_index: None,
+                    transform: Transform::IDENTITY,
+                    ifc_type: Some(ifc_type.clone()),
+                    predefined_type: None,
+                    properties: description.iter().map(|value| RvtPropertyRecord {
+                        set_name: Some("IFC".into()),
+                        name: "description".into(),
+                        value: RvtPropertyValue::String(value.clone()),
+                    }).collect(),
+                });
+            }
+            IfcEntity::TypeObject { name, shape_representations } => {
+                let index = nodes.len();
+                type_node_by_name.insert(name.clone(), index);
+                nodes.push(RvtNodeRecord {
+                    element_id: None,
+                    global_id: None,
+                    name: name.clone(),
+                    kind: RvtNodeKind::ElementType,
+                    parent_index: Some(project_index),
+                    definition_index: None,
+                    transform: Transform::IDENTITY,
+                    ifc_type: Some("IfcTypeObject".into()),
+                    predefined_type: None,
+                    properties: vec![RvtPropertyRecord {
+                        set_name: Some("IFC".into()),
+                        name: "shape_representations".into(),
+                        value: RvtPropertyValue::Strings(shape_representations.clone()),
+                    }],
+                });
+            }
+            _ => {}
+        }
+    }
+
+    // Representation maps are shared geometry definitions. Their mapping
+    // origin is retained in the serialized native payload and applied as an
+    // inverse-origin offset on each placement (translation-only origin).
+    let mut representation_geometry = Vec::with_capacity(model.representation_maps.len());
+    for (index, map) in model.representation_maps.iter().enumerate() {
+        let geometry_index = geometries.len();
+        representation_geometry.push(geometry_index);
+        geometries.push(convert_shape(
+            format!("representation_map:{index}"),
+            map.name.clone(),
+            &map.shape,
+            Some(map.origin_feet),
+        ));
+    }
+
+    // One IR source node per IFC entity index for the building elements.
+    // Non-element relationships are retained as native diagnostics below;
+    // they are not silently interpreted as transform-parent relationships.
+    let mut entity_node_indices = vec![None; model.entities.len()];
+    for (entity_index, entity) in model.entities.iter().enumerate() {
+        if let IfcEntity::BuildingElement {
+            ifc_type,
+            name,
+            type_guid,
+            predefined_type,
+            storey_index,
+            material_index,
+            property_set,
+            location_feet,
+            rotation_radians,
+            extrusion,
+            host_element_index,
+            solid_shape,
+            representation_map_index,
+            ..
+        } = entity {
+            let node_index = nodes.len();
+            entity_node_indices[entity_index] = Some(node_index);
+            let parent_index = storey_index
+                .and_then(|value| storey_nodes.get(value).copied())
+                .or(Some(project_index));
+            let global_id = model.global_ids.elements.get(&entity_index).cloned();
+            let mut properties = property_set
+                .as_ref()
+                .map(convert_property_set)
+                .unwrap_or_default();
+            if let Some(type_guid) = type_guid {
+                properties.push(RvtPropertyRecord {
+                    set_name: Some("IFC".into()),
+                    name: "type_guid".into(),
+                    value: RvtPropertyValue::String(type_guid.clone()),
+                });
+            }
+            if let Some(host) = host_element_index {
+                properties.push(RvtPropertyRecord {
+                    set_name: Some("rvt-rs.relationships".into()),
+                    name: "host_entity_index".into(),
+                    value: RvtPropertyValue::Unsigned(*host as u64),
+                });
+            }
+            let definition_index = type_guid
+                .as_ref()
+                .and_then(|guid| type_node_by_name.get(guid).copied());
+            nodes.push(RvtNodeRecord {
+                element_id: None,
+                global_id,
+                name: name.clone(),
+                kind: RvtNodeKind::Element,
+                parent_index,
+                definition_index,
+                transform: Transform::IDENTITY,
+                ifc_type: Some(ifc_type.clone()),
+                predefined_type: predefined_type.clone(),
+                properties,
+            });
+
+            let geometry_index = if let Some(map_index) = representation_map_index {
+                representation_geometry.get(*map_index).copied()
+            } else if let Some(shape) = solid_shape {
+                let index = geometries.len();
+                geometries.push(convert_shape(
+                    format!("entity:{entity_index}:solid_shape"),
+                    Some(name.clone()),
+                    shape,
+                    None,
+                ));
+                Some(index)
+            } else if let Some(shape) = extrusion {
+                let index = geometries.len();
+                geometries.push(RvtGeometryRecord {
+                    source_geometry_id: format!("entity:{entity_index}:extrusion"),
+                    name: Some(name.clone()),
+                    positions_feet: Vec::new(),
+                    triangle_indices: Vec::new(),
+                    normals: Vec::new(),
+                    source_face_ids: Vec::new(),
+                    representation_kind: "EXTRUSION".into(),
+                    native_shape_payload: serde_json::to_string(shape).ok(),
+                });
+                Some(index)
+            } else {
+                None
+            };
+
+            if let Some(geometry_index) = geometry_index {
+                let transform = element_transform(*location_feet, *rotation_radians);
+                let transform = if let Some(map_index) = representation_map_index {
+                    if let Some(map) = model.representation_maps.get(*map_index) {
+                        transform.compose(&translation(
+                            [-map.origin_feet[0], -map.origin_feet[1], -map.origin_feet[2]],
+                        ))
+                    } else {
+                        transform
+                    }
+                } else {
+                    transform
+                };
+                placements.push(RvtPlacementRecord {
+                    node_index,
+                    geometry_index,
+                    transform,
+                    material_index: *material_index,
+                });
+            }
+        }
+    }
+
+    // Preserve relationships and exporter-only records that are not yet
+    // normalized into the IR hierarchy. The bridge intentionally does not
+    // infer relative transforms from host/aggregate links.
+    for (index, entity) in model.entities.iter().enumerate() {
+        match entity {
+            IfcEntity::Aggregate { whole, parts } => parser_diagnostics.push(format!(
+                "IFC aggregate relationship at entity {index}: whole={whole}, parts={parts:?}"
+            )),
+            IfcEntity::ElementPropertySet { element, set } => {
+                if let Some(node_index) = entity_node_indices.get(*element).and_then(|v| *v) {
+                    nodes[node_index].properties.extend(convert_property_set(set));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    RvtNormalizedDocument {
+        file_name,
+        source_path,
+        source_version,
+        project_name,
+        length_unit: UnitSystem::Foot,
+        nodes,
+        geometries,
+        placements,
+        materials,
+        parser_diagnostics,
+    }
+}
+
+fn convert_material(material: &rvt::ifc::MaterialInfo) -> RvtMaterialRecord {
+    let base_color = material.color_packed.map(|packed| {
+        let red = (packed & 0xff) as f32 / 255.0;
+        let green = ((packed >> 8) & 0xff) as f32 / 255.0;
+        let blue = ((packed >> 16) & 0xff) as f32 / 255.0;
+        let alpha = material.transparency
+            .map(|value| (1.0 - value.clamp(0.0, 1.0)) as f32)
+            .unwrap_or(1.0);
+        [red, green, blue, alpha]
+    });
+    RvtMaterialRecord {
+        name: material.name.clone(),
+        base_color,
+        // rvt-rs does not expose source-exact metallic/roughness in MaterialInfo.
+        metallic: 0.0,
+        roughness: 0.8,
+    }
+}
+
+fn convert_property_set(set: &PropertySet) -> Vec<RvtPropertyRecord> {
+    set.properties.iter().map(|property| RvtPropertyRecord {
+        set_name: Some(set.name.clone()),
+        name: property.name.clone(),
+        value: convert_property_value(&property.value),
+    }).collect()
+}
+
+fn convert_property_value(value: &PropertyValue) -> RvtPropertyValue {
+    match value {
+        PropertyValue::Text(value)
+        | PropertyValue::Label(value)
+        | PropertyValue::Identifier(value) => RvtPropertyValue::String(value.clone()),
+        PropertyValue::Integer(value) => RvtPropertyValue::Integer(*value),
+        PropertyValue::Real(value)
+        | PropertyValue::LengthFeet(value)
+        | PropertyValue::PositiveLengthFeet(value)
+        | PropertyValue::AngleRadians(value)
+        | PropertyValue::AreaSquareFeet(value)
+        | PropertyValue::VolumeCubicFeet(value) => RvtPropertyValue::Float(*value),
+        PropertyValue::Boolean(value) => RvtPropertyValue::Boolean(*value),
+        PropertyValue::Logical(Some(value)) => RvtPropertyValue::Boolean(*value),
+        PropertyValue::Logical(None) => RvtPropertyValue::Null,
+        _ => RvtPropertyValue::String(format!("{value:?}")),
+    }
+}
+
+fn convert_shape(
+    source_geometry_id: String,
+    name: Option<String>,
+    shape: &SolidShape,
+    mapping_origin: Option<[f64; 3]>,
+) -> RvtGeometryRecord {
+    let (positions_feet, triangle_indices, representation_kind) = match shape {
+        SolidShape::FacetedBrep { vertices_feet, triangles } => (
+            vertices_feet.clone(),
+            flatten_triangles(triangles),
+            "FACETED_BREP".to_string(),
+        ),
+        SolidShape::TriangulatedFaceSet { vertices_feet, triangles } => (
+            vertices_feet.clone(),
+            flatten_triangles(triangles),
+            "TRIANGULATED_FACE_SET".to_string(),
+        ),
+        _ => (Vec::new(), Vec::new(), format!("{shape:?}").split_whitespace().next().unwrap_or("NATIVE_SHAPE").to_string()),
+    };
+    let mut native_shape_payload = serde_json::to_string(shape).ok();
+    if let Some(origin) = mapping_origin {
+        let suffix = serde_json::json!({"mapping_origin_feet": origin}).to_string();
+        native_shape_payload = Some(match native_shape_payload {
+            Some(payload) => format!("{payload}\n{suffix}"),
+            None => suffix,
+        });
+    }
+    RvtGeometryRecord {
+        source_geometry_id,
+        name,
+        positions_feet,
+        triangle_indices,
+        normals: Vec::new(),
+        source_face_ids: Vec::new(),
+        representation_kind,
+        native_shape_payload,
+    }
+}
+
+fn flatten_triangles(triangles: &[BrepTriangle]) -> Vec<u32> {
+    triangles.iter().flat_map(|triangle| [triangle.0, triangle.1, triangle.2]).collect()
+}
+
+fn element_transform(location: Option<[f64; 3]>, rotation: Option<f64>) -> Transform {
+    let [x, y, z] = location.unwrap_or([0.0, 0.0, 0.0]);
+    let angle = if location.is_some() { rotation.unwrap_or(0.0) } else { 0.0 };
+    let (sin, cos) = angle.sin_cos();
+    Transform::from_column_major([
+        cos, sin, 0.0, 0.0,
+        -sin, cos, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        x, y, z, 1.0,
+    ])
+}
+
+fn translation(offset: [f64; 3]) -> Transform {
+    Transform::from_column_major([
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        offset[0], offset[1], offset[2], 1.0,
+    ])
+}
