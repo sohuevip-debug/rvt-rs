@@ -682,7 +682,10 @@ fn flatten_triangles(triangles: &[BrepTriangle]) -> Vec<u32> {
 
 fn element_transform(location: Option<[f64; 3]>, rotation: Option<f64>) -> Transform {
     let [x, y, z] = location.unwrap_or([0.0, 0.0, 0.0]);
-    let angle = if location.is_some() { rotation.unwrap_or(0.0) } else { 0.0 };
+    // Location and orientation are independent optional fields in the
+    // recovered entity record. A missing origin means the world origin; it
+    // must not erase a rotation that was decoded successfully.
+    let angle = rotation.unwrap_or(0.0);
     let (sin, cos) = angle.sin_cos();
     Transform::from_column_major([
         cos, sin, 0.0, 0.0,
@@ -712,6 +715,16 @@ mod tests {
         assert!((point[0] - 10.0).abs() < 1.0e-10);
         assert!((point[1] - 21.0).abs() < 1.0e-10);
         assert!((point[2] - 30.0).abs() < 1.0e-10);
+    }
+
+    #[test]
+    fn element_transform_preserves_rotation_when_location_is_absent() {
+        let transform = element_transform(None, Some(std::f64::consts::FRAC_PI_2));
+        let point = transform.transform_point([1.0, 0.0, 0.0]).unwrap();
+        assert!(point[0].abs() < 1.0e-10);
+        assert!((point[1] - 1.0).abs() < 1.0e-10);
+        assert!(point[2].abs() < 1.0e-10);
+        assert_eq!(transform.transform_point([0.0, 0.0, 0.0]).unwrap(), [0.0; 3]);
     }
 
     #[test]
