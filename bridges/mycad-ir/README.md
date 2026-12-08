@@ -38,11 +38,29 @@ The bridge input is the public `rvt::ifc::IfcModel` produced by `rvt::ifc::run_e
 
 This bridge starts from the IFC-oriented recovered model, not the original Revit database graph. It cannot restore data that the exporter did not expose. The initial implementation must not claim full Revit geometry coverage, parametric editability, exact analytic B-Rep for serialized shapes, or complete source topology identity. The `ExportDiagnostics` and each retained native payload are part of the import result's fidelity record.
 
-## Implementation sequence
+## Implementation status
 
-- [ ] Add the isolated bridge package and public `IfcModel → RvtNormalizedDocument` conversion entry point.
-- [ ] Map identity, storeys, element types, typed properties and diagnostics.
-- [ ] Map triangle-bearing shapes and shared representation maps without duplicating geometry.
-- [ ] Preserve non-mesh shape payloads and host/aggregate relationships.
-- [ ] Add synthetic model tests and a real geometry-bearing RVT fixture test.
-- [ ] Only after review, run compile/tests when explicitly authorized.
+The first conversion pass is now present in `src/lib.rs`:
+
+- [x] Isolated bridge package with its own Cargo workspace boundary; the root `rvt` crate does not depend on MYcad IR.
+- [x] `convert_ifc_model` and `convert_export_result` entry points.
+- [x] Project/storey/element/type nodes, GlobalIds where indexed by the exporter, storey elevations as properties, and entity-index provenance.
+- [x] Element placement as a column-major Z-yaw + project-space translation; storey nodes remain identity to avoid double-applying elevation.
+- [x] Triangle extraction for `FacetedBrep` and `TriangulatedFaceSet`.
+- [x] Shared `RepresentationMap` geometry with a separate placement per referencing element; mapping-origin translation is inverted in the placement.
+- [x] Non-mesh solid/extrusion payload preservation, material RGB/transparency mapping, and exporter diagnostics serialization.
+- [x] Host references and aggregate relationships retained as source properties/diagnostics rather than guessed hierarchy transforms.
+- [x] Basic helper tests for transforms, triangle order and material channel decoding (added, not run).
+
+## Known gaps in this first pass
+
+- `IfcEntity` does not expose a direct Revit ElementId on `BuildingElement`; the bridge records the IFC entity index and uses GlobalId when available. It does not fabricate ElementIds.
+- `type_guid` is retained as a property, but it is not linked to an `ElementType` node until the exporter provides an unambiguous index/identity join. `element_type_ids` and type property-set maps are not yet normalized.
+- Additional dimensional property variants and nested/list property values currently fall back to their debug representation; the mapping must be expanded to preserve each value's semantic type.
+- Layer/profile material sets, element layer runs, connector/port/system relationships, spaces, openings, and classification records are not yet mapped to dedicated IR records.
+- Faceted BRep is currently imported as a triangle mesh, not as exact IR B-Rep topology. The exporter does not supply per-triangle source face IDs through this path.
+- Extrusions, revolutions, booleans, sweeps and other non-triangle shapes are retained as JSON native payloads; they are not evaluated, tessellated or editable in IR.
+- Mapping-origin handling currently covers translation only; non-identity orientation/scale is not represented by the present `RepresentationMap` model.
+- Real RVT fixture coverage is still pending.
+
+The bridge is an initial, honest recovery adapter—not a claim of complete Revit fidelity. Compile and tests have not been run. Run them only when explicitly authorized.
