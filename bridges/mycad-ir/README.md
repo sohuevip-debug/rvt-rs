@@ -55,9 +55,9 @@ The first conversion pass is now present in `src/lib.rs`:
 ## Known gaps in this first pass
 
 - `BuildingElement.type_guid` is parsed as a Revit ElementId only when its string is numeric; the original tag string and IFC entity index are also retained. If it is not numeric, the bridge does not fabricate an ElementId.
-- Revit type nodes are linked through `element_type_ids` where a numeric ElementId is available. The actual human-readable name and type property sets are not yet joined onto those nodes; IFC `BuildingElementType` / `TypeObject` records are retained separately as groups.
-- Scalar dimensional/physical values and enumerations map to float/integer/string-array properties. Heterogeneous nested lists still fall back to their debug representation and need a richer IR property-value model.
-- Layer/profile material sets, element layer runs, connector/port/system relationships, spaces, openings, and classification records are not yet mapped to dedicated IR records.
+- Revit type nodes are linked through `element_type_ids` where a numeric ElementId is available, and `type_property_sets` are attached. The actual human-readable Revit type name is still unavailable on this join; IFC `BuildingElementType` / `TypeObject` records are retained separately as groups.
+- Scalar dimensional/physical values, counts and enumerations map to float/integer/string-array properties. Heterogeneous nested lists still fall back to their debug representation and need a richer IR property-value model.
+- Layer/profile material set definitions are not yet mapped to dedicated IR records; available layer runs and layer-usage records are retained as serialized properties. Connector/port/system relationships, spaces, openings, and classification records remain unmapped.
 - Faceted BRep is currently imported as a triangle mesh, not as exact IR B-Rep topology. The exporter does not supply per-triangle source face IDs through this path.
 - Extrusions, revolutions, booleans, sweeps and other non-triangle shapes are retained as JSON native payloads; they are not evaluated, tessellated or editable in IR.
 - Mapping-origin handling currently covers translation only; non-identity orientation/scale is not represented by the present `RepresentationMap` model.
