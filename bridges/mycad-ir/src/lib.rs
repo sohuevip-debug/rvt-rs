@@ -69,7 +69,28 @@ pub fn convert_ifc_model(
         transform: Transform::IDENTITY,
         ifc_type: Some("IfcProject".into()),
         predefined_type: None,
-        properties: Vec::new(),
+        properties: [
+            model.global_ids.document.as_ref().map(|value| RvtPropertyRecord {
+                set_name: Some("rvt-rs.identity".into()),
+                name: "document_guid".into(),
+                value: RvtPropertyValue::String(value.clone()),
+            }),
+            model.global_ids.site.as_ref().map(|value| RvtPropertyRecord {
+                set_name: Some("rvt-rs.identity".into()),
+                name: "site_global_id".into(),
+                value: RvtPropertyValue::String(value.clone()),
+            }),
+            model.global_ids.building.as_ref().map(|value| RvtPropertyRecord {
+                set_name: Some("rvt-rs.identity".into()),
+                name: "building_global_id".into(),
+                value: RvtPropertyValue::String(value.clone()),
+            }),
+            model.global_ids.revit_version.map(|value| RvtPropertyRecord {
+                set_name: Some("rvt-rs.identity".into()),
+                name: "revit_version".into(),
+                value: RvtPropertyValue::Unsigned(value as u64),
+            }),
+        ].into_iter().flatten().collect(),
     });
     let project_index = 0usize;
 
@@ -164,6 +185,12 @@ pub fn convert_ifc_model(
         if type_nodes_by_id.contains_key(&type_id) { continue; }
         let node_index = nodes.len();
         type_nodes_by_id.insert(type_id, node_index);
+        let mut type_properties = Vec::new();
+        if let Some(sets) = model.type_property_sets.get(&type_id) {
+            for set in sets {
+                type_properties.extend(convert_property_set(set));
+            }
+        }
         nodes.push(RvtNodeRecord {
             element_id: Some(type_id as u64),
             global_id: model.global_ids.types.get(&type_id).cloned(),
@@ -174,7 +201,7 @@ pub fn convert_ifc_model(
             transform: Transform::IDENTITY,
             ifc_type: Some("RevitElementType".into()),
             predefined_type: None,
-            properties: Vec::new(),
+            properties: type_properties,
         });
     }
 
