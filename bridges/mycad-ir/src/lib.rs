@@ -616,16 +616,26 @@ pub fn convert_ifc_model(
                 endpoints.extend(members.iter().map(|member| relationship_endpoint("member", *member, None, &entity_node_indices)));
                 add(RelationshipKind::Membership, "System", RelationshipDirectionality::Directed, endpoints);
             }
+            IfcEntity::WallCutOpening { host, reference_from, cutter_global_id, .. } => {
+                add(RelationshipKind::Voids, "WallCutOpening", RelationshipDirectionality::Directed, vec![
+                    relationship_endpoint("host", *host, None, &entity_node_indices),
+                    relationship_endpoint(
+                        "cutter",
+                        *reference_from,
+                        cutter_global_id.clone().map(|value| format!("global_id={value}")),
+                        &entity_node_indices,
+                    ),
+                    source_endpoint("opening", index, None),
+                ]);
+            }
             IfcEntity::VoidOpening { host, .. }
             | IfcEntity::WallProfileOpening { host, .. }
             | IfcEntity::HostedCutOpening { host, .. }
-            | IfcEntity::WallCutOpening { host, .. }
             | IfcEntity::WallProfilePocket { host, .. } => {
                 let source_kind = match entity {
                     IfcEntity::VoidOpening { .. } => "VoidOpening",
                     IfcEntity::WallProfileOpening { .. } => "WallProfileOpening",
                     IfcEntity::HostedCutOpening { .. } => "HostedCutOpening",
-                    IfcEntity::WallCutOpening { .. } => "WallCutOpening",
                     _ => "WallProfilePocket",
                 };
                 add(RelationshipKind::Voids, source_kind, RelationshipDirectionality::Directed, vec![
