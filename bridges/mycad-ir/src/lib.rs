@@ -190,6 +190,8 @@ pub fn convert_ifc_model(
             predefined_type,
             storey_index,
             material_index,
+            material_layer_set_index,
+            material_profile_set_index,
             property_set,
             location_feet,
             rotation_radians,
@@ -225,12 +227,60 @@ pub fn convert_ifc_model(
                     value: RvtPropertyValue::String(tag.clone()),
                 });
             }
+            if let Some(id) = element_id {
+                if let Some(type_global_id) = model.global_ids.element_types.get(&id) {
+                    properties.push(RvtPropertyRecord {
+                        set_name: Some("rvt-rs.relationships".into()),
+                        name: "type_global_id".into(),
+                        value: RvtPropertyValue::String(type_global_id.clone()),
+                    });
+                }
+                if let Some(type_materials) = model.element_type_materials.get(&id) {
+                    properties.push(RvtPropertyRecord {
+                        set_name: Some("rvt-rs.type_materials".into()),
+                        name: "material_names".into(),
+                        value: RvtPropertyValue::Strings(type_materials.clone()),
+                    });
+                }
+                if let Some(layers) = model.element_layers.get(&id) {
+                    if let Ok(payload) = serde_json::to_string(layers) {
+                        properties.push(RvtPropertyRecord {
+                            set_name: Some("rvt-rs.element_layers".into()),
+                            name: "serialized_layers".into(),
+                            value: RvtPropertyValue::String(payload),
+                        });
+                    }
+                }
+            }
             if let Some(material) = material_index {
                 properties.push(RvtPropertyRecord {
                     set_name: Some("rvt-rs.relationships".into()),
                     name: "material_index".into(),
                     value: RvtPropertyValue::Unsigned(*material as u64),
                 });
+            }
+            if let Some(index) = material_layer_set_index {
+                properties.push(RvtPropertyRecord {
+                    set_name: Some("rvt-rs.relationships".into()),
+                    name: "material_layer_set_index".into(),
+                    value: RvtPropertyValue::Unsigned(*index as u64),
+                });
+            }
+            if let Some(index) = material_profile_set_index {
+                properties.push(RvtPropertyRecord {
+                    set_name: Some("rvt-rs.relationships".into()),
+                    name: "material_profile_set_index".into(),
+                    value: RvtPropertyValue::Unsigned(*index as u64),
+                });
+            }
+            if let Some(usage) = model.material_layer_usages.get(&entity_index) {
+                if let Ok(payload) = serde_json::to_string(usage) {
+                    properties.push(RvtPropertyRecord {
+                        set_name: Some("rvt-rs.material_layer_usage".into()),
+                        name: "serialized_usage".into(),
+                        value: RvtPropertyValue::String(payload),
+                    });
+                }
             }
             if let Some(host) = host_element_index {
                 properties.push(RvtPropertyRecord {
