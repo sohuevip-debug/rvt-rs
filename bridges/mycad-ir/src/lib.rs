@@ -7,12 +7,43 @@ use std::collections::BTreeMap;
 
 use mycad_ir::rvt::{
     RvtGeometryRecord, RvtMaterialRecord, RvtNodeKind, RvtNodeRecord,
-    RvtNormalizedDocument, RvtPlacementRecord, RvtPropertyRecord, RvtPropertyValue,
+    RvtAdapter, RvtNormalizedDocument, RvtPlacementRecord, RvtPropertyRecord, RvtPropertyValue,
 };
 use mycad_ir::{Transform, UnitSystem};
 use rvt::ifc::entities::{BrepTriangle, IfcEntity, PropertySet, PropertyValue, SolidShape};
-use rvt::ifc::{ExportResult, IfcModel};
+use rvt::ifc::{ExportOptions, ExportResult, ExportRun, IfcModel};
 
+/// Converts the complete export pipeline result into the parser-neutral DTO.
+///
+/// Prefer this entry point for production imports: unlike a bare IfcModel,
+/// ExportRun also carries unread-stream and step-note diagnostics.
+pub fn convert_export_run(
+    result: &ExportRun,
+    file_name: impl Into<String>,
+    source_path: Option<String>,
+    source_version: Option<String>,
+) -> RvtNormalizedDocument {
+    let mut document = convert_ifc_model(
+        &result.model,
+        file_name,
+        source_path,
+        source_version,
+    );
+    if let Ok(json) = serde_json::to_string(&result.diagnostics) {
+        document.parser_diagnostics.push(format!("rvt-rs ExportDiagnostics: {json}"));
+    } else {
+        document.parser_diagnostics.push(
+            "rvt-rs ExportDiagnostics could not be serialized; structured diagnostics unavailable".into(),
+        );
+    }
+    for note in &result.notes {
+        document.parser_diagnostics.push(format!("rvt-rs export note: {note}"));
+    }
+    for unread in &result.unread {
+        document.parser_diagnostics.push(format!("rvt-rs unread stream: {unread}"));
+    }
+    document
+}
 /// Converts an rvt-rs export result into the parser-neutral MYcad RVT DTO.
 ///
 /// The IFC model is an exporter recovery product, not the native Revit database
@@ -664,6 +695,30 @@ mod tests {
         assert!((color[3] - 0.75).abs() < 1.0e-6);
     }
 
+    /// Set RVT_IR_FIXTURE_PATH to a licensed local RVT fixture and run this
+    /// ignored test when fixture-based validation is authorized.
+    #[test]
+    #[ignore = "requires RVT_IR_FIXTURE_PATH pointing to a real RVT fixture"]
+    fn imports_real_rvt_fixture_through_export_pipeline() {
+        use std::path::PathBuf;
+
+        let path = PathBuf::from(
+            std::env::var_os("RVT_IR_FIXTURE_PATH")
+                .expect("set RVT_IR_FIXTURE_PATH to a local RVT fixture"),
+        );
+        let mut file = rvt::RevitFile::open(&path).expect("open RVT fixture");
+        let run = rvt::ifc::run_export(&mut file, &ExportOptions::default())
+            .expect("run rvt-rs IFC recovery pipeline");
+        let normalized = convert_export_run(
+            &run,
+            path.file_name().and_then(|name| name.to_str()).unwrap_or("fixture.rvt"),
+            Some(path.display().to_string()),
+            None,
+        );
+        let report = RvtAdapter::import(normalized).expect("import normalized RVT into MYcad IR");
+        assert!(!report.document.nodes.is_empty());
+        assert_eq!(report.document.units, UnitSystem::Foot);
+    }
     #[test]
     fn preserves_project_site_building_storey_hierarchy() {
         let mut model = IfcModel::default();
