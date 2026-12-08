@@ -8,7 +8,7 @@ The bridge input is the public `rvt::ifc::IfcModel` produced by `rvt::ifc::run_e
 
 ## Supported source data
 
-- `IfcModel.entities`: `Project`, `BuildingElement`, `BuildingElementType`, `TypeObject`, property-set records, aggregate and relationship records.
+- `IfcModel.entities`: `Project`, `BuildingElement`, `BuildingElementType`, `TypeObject`, property-set records, aggregate and relationship records. `BuildingElement.type_guid` is historically named but carries the Revit ElementId string (the IFC Tag) in the public exporter example; parse it as an ID only when numeric.
 - `building_storeys` and `global_ids`: storey names/elevations and Revit GlobalIds, indexed by entity/storey/type.
 - `element_type_ids`: Revit element-to-type identity mapping.
 - `materials`: display names, packed RGB and transparency.
@@ -44,7 +44,7 @@ The first conversion pass is now present in `src/lib.rs`:
 
 - [x] Isolated bridge package with its own Cargo workspace boundary; the root `rvt` crate does not depend on MYcad IR.
 - [x] `convert_ifc_model` and `convert_export_result` entry points.
-- [x] Project/storey/element/type nodes, GlobalIds where indexed by the exporter, storey elevations as properties, and entity-index provenance.
+- [x] Project/storey/element nodes, IFC type records retained as groups, and reusable Revit type nodes built from `element_type_ids`; GlobalIds are applied where indexed by the exporter, storey elevations remain properties, and IFC entity-index provenance is retained.
 - [x] Element placement as a column-major Z-yaw + project-space translation; storey nodes remain identity to avoid double-applying elevation.
 - [x] Triangle extraction for `FacetedBrep` and `TriangulatedFaceSet`.
 - [x] Shared `RepresentationMap` geometry with a separate placement per referencing element; mapping-origin translation is inverted in the placement.
@@ -54,9 +54,9 @@ The first conversion pass is now present in `src/lib.rs`:
 
 ## Known gaps in this first pass
 
-- `IfcEntity` does not expose a direct Revit ElementId on `BuildingElement`; the bridge records the IFC entity index and uses GlobalId when available. It does not fabricate ElementIds.
-- `type_guid` is retained as a property, but it is not linked to an `ElementType` node until the exporter provides an unambiguous index/identity join. `element_type_ids` and type property-set maps are not yet normalized.
-- Additional dimensional property variants and nested/list property values currently fall back to their debug representation; the mapping must be expanded to preserve each value's semantic type.
+- `BuildingElement.type_guid` is parsed as a Revit ElementId only when its string is numeric; the original tag string and IFC entity index are also retained. If it is not numeric, the bridge does not fabricate an ElementId.
+- Revit type nodes are linked through `element_type_ids` where a numeric ElementId is available. The actual human-readable name and type property sets are not yet joined onto those nodes; IFC `BuildingElementType` / `TypeObject` records are retained separately as groups.
+- Scalar dimensional/physical values and enumerations map to float/integer/string-array properties. Heterogeneous nested lists still fall back to their debug representation and need a richer IR property-value model.
 - Layer/profile material sets, element layer runs, connector/port/system relationships, spaces, openings, and classification records are not yet mapped to dedicated IR records.
 - Faceted BRep is currently imported as a triangle mesh, not as exact IR B-Rep topology. The exporter does not supply per-triangle source face IDs through this path.
 - Extrusions, revolutions, booleans, sweeps and other non-triangle shapes are retained as JSON native payloads; they are not evaluated, tessellated or editable in IR.
