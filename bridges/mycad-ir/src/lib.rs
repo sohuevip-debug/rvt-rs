@@ -76,16 +76,6 @@ pub fn convert_ifc_model(
                 name: "document_guid".into(),
                 value: RvtPropertyValue::String(value.clone()),
             }),
-            model.global_ids.site.as_ref().map(|value| RvtPropertyRecord {
-                set_name: Some("rvt-rs.identity".into()),
-                name: "site_global_id".into(),
-                value: RvtPropertyValue::String(value.clone()),
-            }),
-            model.global_ids.building.as_ref().map(|value| RvtPropertyRecord {
-                set_name: Some("rvt-rs.identity".into()),
-                name: "building_global_id".into(),
-                value: RvtPropertyValue::String(value.clone()),
-            }),
             model.global_ids.revit_version.map(|value| RvtPropertyRecord {
                 set_name: Some("rvt-rs.identity".into()),
                 name: "revit_version".into(),
@@ -94,6 +84,43 @@ pub fn convert_ifc_model(
         ].into_iter().flatten().collect(),
     });
     let project_index = 0usize;
+
+    // Preserve the recovered spatial containers as actual IR hierarchy nodes
+    // when rvt-rs has their source GlobalIds. The parser does not currently
+    // expose display names for these two containers, so use explicit neutral
+    // labels rather than deriving names from the project or storeys.
+    let site_index = model.global_ids.site.as_ref().map(|global_id| {
+        let index = nodes.len();
+        nodes.push(RvtNodeRecord {
+            element_id: None,
+            global_id: Some(global_id.clone()),
+            name: "Site".into(),
+            kind: RvtNodeKind::Site,
+            parent_index: Some(project_index),
+            definition_index: None,
+            transform: Transform::IDENTITY,
+            ifc_type: Some("IfcSite".into()),
+            predefined_type: None,
+            properties: Vec::new(),
+        });
+        index
+    });
+    let building_index = model.global_ids.building.as_ref().map(|global_id| {
+        let index = nodes.len();
+        nodes.push(RvtNodeRecord {
+            element_id: None,
+            global_id: Some(global_id.clone()),
+            name: "Building".into(),
+            kind: RvtNodeKind::Building,
+            parent_index: Some(site_index.unwrap_or(project_index)),
+            definition_index: None,
+            transform: Transform::IDENTITY,
+            ifc_type: Some("IfcBuilding".into()),
+            predefined_type: None,
+            properties: Vec::new(),
+        });
+        index
+    });
 
     // Storey elevation is retained as a property, not as a parent transform:
     // element locations below are already in project coordinates.
@@ -106,16 +133,28 @@ pub fn convert_ifc_model(
             global_id: model.global_ids.storeys.get(&index).cloned(),
             name: storey.name.clone(),
             kind: RvtNodeKind::Storey,
-            parent_index: Some(project_index),
+            parent_index: Some(building_index.unwrap_or(project_index)),
             definition_index: None,
             transform: Transform::IDENTITY,
             ifc_type: Some("IfcBuildingStorey".into()),
             predefined_type: None,
-            properties: vec![RvtPropertyRecord {
-                set_name: Some("rvt-rs".into()),
-                name: "elevation_feet".into(),
-                value: RvtPropertyValue::Float(storey.elevation_feet),
-            }],
+            properties: {
+                let mut properties = vec![RvtPropertyRecord {
+                    set_name: Some("rvt-rs".into()),
+                    name: "elevation_feet".into(),
+                    value: RvtPropertyValue::Float(storey.elevation_feet),
+                }];
+                if let Some(source_properties) = model.storey_properties.get(&index) {
+                    if let Ok(payload) = serde_json::to_string(source_properties) {
+                        properties.push(RvtPropertyRecord {
+                            set_name: Some("rvt-rs.storey".into()),
+                            name: "source_storey_properties".into(),
+                            value: RvtPropertyValue::String(payload),
+                        });
+                    }
+                }
+                properties
+            },
         });
     }
 
@@ -300,6 +339,55 @@ pub fn convert_ifc_model(
                     name: "material_profile_set_index".into(),
                     value: RvtPropertyValue::Unsigned(*index as u64),
                 });
+            }
+            if let Some(index) = material_layer_set_index {
+                if let Some(layer_set) = model.material_layer_sets.get(*index) {
+                    if let Ok(payload) = serde_json::to_string(layer_set) {
+                        properties.push(RvtPropertyRecord {
+                            set_name: Some("rvt-rs.material".into()),
+                            name: "material_layer_set".into(),
+                            value: RvtPropertyValue::String(payload),
+                        });
+                    }
+                }
+            }
+            if let Some(index) = material_profile_set_index {
+                if let Some(profile_set) = model.material_profile_sets.get(*index) {
+                    if let Ok(payload) = serde_json::to_string(profile_set) {
+                        properties.push(RvtPropertyRecord {
+                            set_name: Some("rvt-rs.material".into()),
+                            name: "material_profile_set".into(),
+                            value: RvtPropertyValue::String(payload),
+                        });
+                    }
+                }
+            }
+            if let Some(cut) = model.opening_cuts.get(&entity_index) {
+                if let Ok(payload) = serde_json::to_string(cut) {
+                    properties.push(RvtPropertyRecord {
+                        set_name: Some("rvt-rs.opening".into()),
+                        name: "opening_cut".into(),
+                        value: RvtPropertyValue::String(payload),
+                    });
+                }
+            }
+            if let Some(pieces) = model.body_pieces.get(&entity_index) {
+                properties.push(RvtPropertyRecord {
+                    set_name: Some("rvt-rs.geometry".into()),
+                    name: "body_piece_entity_indices".into(),
+                    value: RvtPropertyValue::Strings(
+                        pieces.iter().map(|value| value.to_string()).collect(),
+                    ),
+                });
+            }
+            if let Some(size) = model.filler_sizes.get(&entity_index) {
+                if let Ok(payload) = serde_json::to_string(size) {
+                    properties.push(RvtPropertyRecord {
+                        set_name: Some("rvt-rs.opening".into()),
+                        name: "filler_size".into(),
+                        value: RvtPropertyValue::String(payload),
+                    });
+                }
             }
             if let Some(usage) = model.material_layer_usages.get(&entity_index) {
                 if let Ok(payload) = serde_json::to_string(usage) {
