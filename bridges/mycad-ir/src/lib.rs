@@ -114,10 +114,35 @@ pub fn convert_ifc_model(
         });
     }
 
+    // Preserve source relationship entities that have no dedicated typed
+    // relation carrier in cad-IR yet. Their entity indices and complete tagged
+    // records remain available for a future typed mapping pass.
+    let source_relationships = model.entities.iter().enumerate().filter_map(|(entity_index, entity)| {
+        let is_relationship = matches!(
+            entity,
+            IfcEntity::Aggregate { .. }
+                | IfcEntity::PortConnection { .. }
+                | IfcEntity::Port { .. }
+                | IfcEntity::System { .. }
+                | IfcEntity::VoidOpening { .. }
+                | IfcEntity::WallProfileOpening { .. }
+                | IfcEntity::SpaceContainment { .. }
+                | IfcEntity::HostedCutOpening { .. }
+                | IfcEntity::WallCutOpening { .. }
+                | IfcEntity::WallProfilePocket { .. }
+                | IfcEntity::CutterOpeningSet { .. }
+        );
+        is_relationship.then(|| serde_json::json!({
+            "entity_index": entity_index,
+            "record": entity,
+        }))
+    }).collect::<Vec<_>>();
+
     // Keep document-level IFC/recovery metadata that has no dedicated IR
     // field. This is source preservation only: these records are not promoted
-    // into native Revit relationships or treated as geometric definitions.
+    // into typed IR relationships or treated as geometric definitions.
     let source_model_metadata = serde_json::json!({
+        "source_relationships": source_relationships,
         "classifications": model.classifications,
         "units": model.units,
         "material_constituent_sets": model.material_constituent_sets,
@@ -802,6 +827,43 @@ mod tests {
                 if payload.contains("\\"classifications\\"")
                     && payload.contains("\\"site_reference\\"")
                     && payload.contains("\\"port_joins_left_out\\"")
+        ));
+    }
+
+    #[test]
+    fn preserves_connector_and_system_relationship_records() {
+        let mut model = IfcModel::default();
+        model.entities.push(IfcEntity::PortConnection {
+            a: 0, a_id: 100, a_index: 0,
+            b: 1, b_id: 200, b_index: 1,
+        });
+        model.entities.push(IfcEntity::Port {
+            element: 0,
+            id: 100,
+            index: 0,
+            predefined_type: Some("PIPE".into()),
+            flow_direction: Some("SOURCE".into()),
+            location_feet: Some([1.0, 2.0, 3.0]),
+            direction: Some([1.0, 0.0, 0.0]),
+            system_type: Some("PIPING".into()),
+        });
+        model.entities.push(IfcEntity::System {
+            id: 7,
+            name: Some("Supply".into()),
+            members: vec![0, 1],
+        });
+
+        let document = convert_ifc_model(&model, "mep.rvt", None, None);
+        let metadata = document.nodes[0].properties.iter()
+            .find(|property| property.name == "source_model_metadata_json")
+            .expect("document-level source metadata must be retained");
+        assert!(matches!(
+            &metadata.value,
+            RvtPropertyValue::String(payload)
+                if payload.contains("\\"PortConnection\\"")
+                    && payload.contains("\\"Port\\"")
+                    && payload.contains("\\"System\\"")
+                    && payload.contains("\\"PIPING\\"")
         ));
     }
 }
