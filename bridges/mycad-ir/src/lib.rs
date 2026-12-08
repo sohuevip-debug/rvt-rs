@@ -51,7 +51,10 @@ pub fn convert_ifc_model(
     let mut geometries = Vec::new();
     let mut placements = Vec::new();
     let materials = model.materials.iter().map(convert_material).collect::<Vec<_>>();
-    let mut parser_diagnostics = Vec::new();
+    let mut parser_diagnostics = vec![format!(
+        "rvt-rs IFC recovery model: {} entities, {} storeys, {} materials, {} representation maps; not a native Revit object graph",
+        model.entities.len(), model.building_storeys.len(), model.materials.len(), model.representation_maps.len()
+    )];
 
     let project_name = model.project_name.clone();
     nodes.push(RvtNodeRecord {
@@ -92,8 +95,8 @@ pub fn convert_ifc_model(
         });
     }
 
-    // Type objects are retained as definitions, but only linked to instances
-    // where the source model exposes an unambiguous type relationship.
+    // Type records are retained as standalone nodes. The first bridge pass
+    // does not guess instance links from names or GUIDs.
     for entity in &model.entities {
         match entity {
             IfcEntity::BuildingElementType { ifc_type, name, description } => {
@@ -115,8 +118,6 @@ pub fn convert_ifc_model(
                 });
             }
             IfcEntity::TypeObject { name, shape_representations } => {
-                let index = nodes.len();
-                type_node_by_name.insert(name.clone(), index);
                 nodes.push(RvtNodeRecord {
                     element_id: None,
                     global_id: None,
