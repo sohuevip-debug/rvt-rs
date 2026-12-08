@@ -196,6 +196,13 @@ pub fn convert_ifc_model(
                     value: RvtPropertyValue::String(type_guid.clone()),
                 });
             }
+            if let Some(material) = material_index {
+                properties.push(RvtPropertyRecord {
+                    set_name: Some("rvt-rs.relationships".into()),
+                    name: "material_index".into(),
+                    value: RvtPropertyValue::Unsigned(*material as u64),
+                });
+            }
             if let Some(host) = host_element_index {
                 properties.push(RvtPropertyRecord {
                     set_name: Some("rvt-rs.relationships".into()),
@@ -363,14 +370,13 @@ fn convert_shape(
         ),
         _ => (Vec::new(), Vec::new(), format!("{shape:?}").split_whitespace().next().unwrap_or("NATIVE_SHAPE").to_string()),
     };
-    let mut native_shape_payload = serde_json::to_string(shape).ok();
-    if let Some(origin) = mapping_origin {
-        let suffix = serde_json::json!({"mapping_origin_feet": origin}).to_string();
-        native_shape_payload = Some(match native_shape_payload {
-            Some(payload) => format!("{payload}\n{suffix}"),
-            None => suffix,
-        });
-    }
+    let native_shape_payload = match mapping_origin {
+        Some(origin) => serde_json::to_string(&serde_json::json!({
+            "shape": shape,
+            "mapping_origin_feet": origin,
+        })).ok(),
+        None => serde_json::to_string(shape).ok(),
+    };
     RvtGeometryRecord {
         source_geometry_id,
         name,
@@ -406,4 +412,39 @@ fn translation(offset: [f64; 3]) -> Transform {
         0.0, 0.0, 1.0, 0.0,
         offset[0], offset[1], offset[2], 1.0,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn element_transform_uses_column_major_z_yaw_and_project_translation() {
+        let transform = element_transform(Some([10.0, 20.0, 30.0]), Some(std::f64::consts::FRAC_PI_2));
+        let point = transform.transform_point([1.0, 0.0, 0.0]).unwrap();
+        assert!((point[0] - 10.0).abs() < 1.0e-10);
+        assert!((point[1] - 21.0).abs() < 1.0e-10);
+        assert!((point[2] - 30.0).abs() < 1.0e-10);
+    }
+
+    #[test]
+    fn triangles_flatten_without_reordering_vertices() {
+        let triangles = [BrepTriangle(2, 0, 1), BrepTriangle(3, 4, 5)];
+        assert_eq!(flatten_triangles(&triangles), vec![2, 0, 1, 3, 4, 5]);
+    }
+
+    #[test]
+    fn material_rgb_decodes_revit_bgr_packed_value() {
+        let material = rvt::ifc::MaterialInfo {
+            name: "test".into(),
+            color_packed: Some(0x00332211),
+            transparency: Some(0.25),
+        };
+        let converted = convert_material(&material);
+        let color = converted.base_color.unwrap();
+        assert!((color[0] - 0x11 as f32 / 255.0).abs() < 1.0e-6);
+        assert!((color[1] - 0x22 as f32 / 255.0).abs() < 1.0e-6);
+        assert!((color[2] - 0x33 as f32 / 255.0).abs() < 1.0e-6);
+        assert!((color[3] - 0.75).abs() < 1.0e-6);
+    }
 }
