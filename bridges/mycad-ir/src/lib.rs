@@ -91,6 +91,57 @@ pub fn convert_ifc_model(
     )];
 
     let project_name = model.project_name.clone();
+    let mut project_properties = Vec::new();
+    if let Some(description) = &model.description {
+        project_properties.push(RvtPropertyRecord {
+            set_name: Some("rvt-rs.document".into()),
+            name: "description".into(),
+            value: RvtPropertyValue::String(description.clone()),
+        });
+    }
+    if let Some(document_guid) = &model.global_ids.document {
+        project_properties.push(RvtPropertyRecord {
+            set_name: Some("rvt-rs.identity".into()),
+            name: "document_guid".into(),
+            value: RvtPropertyValue::String(document_guid.clone()),
+        });
+    }
+    if let Some(revit_version) = model.global_ids.revit_version {
+        project_properties.push(RvtPropertyRecord {
+            set_name: Some("rvt-rs.identity".into()),
+            name: "revit_version".into(),
+            value: RvtPropertyValue::Unsigned(revit_version as u64),
+        });
+    }
+
+    // Keep document-level IFC/recovery metadata that has no dedicated IR
+    // field. This is source preservation only: these records are not promoted
+    // into native Revit relationships or treated as geometric definitions.
+    let source_model_metadata = serde_json::json!({
+        "classifications": model.classifications,
+        "units": model.units,
+        "material_constituent_sets": model.material_constituent_sets,
+        "type_entity_sets": model.type_entity_sets,
+        "framing_members": model.framing_members,
+        "sketched_runs": model.sketched_runs,
+        "stairs_without_flights": model.stairs_without_flights,
+        "wall_cut_openings_left_out": model.wall_cut_openings_left_out,
+        "wall_end_reads_unmarked": model.wall_end_reads_unmarked,
+        "wall_profile_height_checks": model.wall_profile_height_checks,
+        "port_joins_left_out": model.port_joins_left_out,
+        "container_ramps": model.container_ramps,
+        "ramp_flight_widths": model.ramp_flight_widths,
+        "part_materials": model.part_materials,
+        "site_reference": model.site_reference,
+    });
+    if let Ok(payload) = serde_json::to_string(&source_model_metadata) {
+        project_properties.push(RvtPropertyRecord {
+            set_name: Some("rvt-rs.document".into()),
+            name: "source_model_metadata_json".into(),
+            value: RvtPropertyValue::String(payload),
+        });
+    }
+
     nodes.push(RvtNodeRecord {
         element_id: None,
         global_id: model.global_ids.project.clone(),
@@ -101,18 +152,7 @@ pub fn convert_ifc_model(
         transform: Transform::IDENTITY,
         ifc_type: Some("IfcProject".into()),
         predefined_type: None,
-        properties: [
-            model.global_ids.document.as_ref().map(|value| RvtPropertyRecord {
-                set_name: Some("rvt-rs.identity".into()),
-                name: "document_guid".into(),
-                value: RvtPropertyValue::String(value.clone()),
-            }),
-            model.global_ids.revit_version.map(|value| RvtPropertyRecord {
-                set_name: Some("rvt-rs.identity".into()),
-                name: "revit_version".into(),
-                value: RvtPropertyValue::Unsigned(value as u64),
-            }),
-        ].into_iter().flatten().collect(),
+        properties: project_properties,
     });
     let project_index = 0usize;
 
