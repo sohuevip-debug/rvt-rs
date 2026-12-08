@@ -372,7 +372,18 @@ fn convert_property_value(value: &PropertyValue) -> RvtPropertyValue {
         | PropertyValue::PositiveLengthFeet(value)
         | PropertyValue::AngleRadians(value)
         | PropertyValue::AreaSquareFeet(value)
-        | PropertyValue::VolumeCubicFeet(value) => RvtPropertyValue::Float(*value),
+        | PropertyValue::VolumeCubicFeet(value)
+        | PropertyValue::TimeSeconds(value)
+        | PropertyValue::MassPounds(value)
+        | PropertyValue::ThermalTransmittance(value)
+        | PropertyValue::VolumetricFlowRate(value)
+        | PropertyValue::Pressure(value)
+        | PropertyValue::Power(value)
+        | PropertyValue::ElectricVoltage(value)
+        | PropertyValue::ElectricCurrent(value)
+        | PropertyValue::Ratio(value) => RvtPropertyValue::Float(*value),
+        PropertyValue::CountValue(value) => RvtPropertyValue::Integer(*value),
+        PropertyValue::Enumerated(values) => RvtPropertyValue::Strings(values.clone()),
         PropertyValue::Boolean(value) => RvtPropertyValue::Boolean(*value),
         PropertyValue::Logical(Some(value)) => RvtPropertyValue::Boolean(*value),
         PropertyValue::Logical(None) => RvtPropertyValue::Null,
