@@ -133,7 +133,7 @@ pub fn convert_ifc_model(
             global_id: model.global_ids.storeys.get(&index).cloned(),
             name: storey.name.clone(),
             kind: RvtNodeKind::Storey,
-            parent_index: Some(building_index.unwrap_or(project_index)),
+            parent_index: Some(building_index.or(site_index).unwrap_or(project_index)),
             definition_index: None,
             transform: Transform::IDENTITY,
             ifc_type: Some("IfcBuildingStorey".into()),
@@ -272,7 +272,7 @@ pub fn convert_ifc_model(
             entity_node_indices[entity_index] = Some(node_index);
             let parent_index = storey_index
                 .and_then(|value| storey_nodes.get(value).copied())
-                .or(Some(project_index));
+                .or(building_index.or(site_index)).or(Some(project_index));
             let global_id = model.global_ids.elements.get(&entity_index).cloned();
             let element_id = type_guid.as_deref().and_then(|value| value.parse::<u32>().ok());
             let definition_index = element_id
