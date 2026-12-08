@@ -43,14 +43,15 @@ This bridge starts from the IFC-oriented recovered model, not the original Revit
 The first conversion pass is now present in `src/lib.rs`:
 
 - [x] Isolated bridge package with its own Cargo workspace boundary; the root `rvt` crate does not depend on MYcad IR.
-- [x] `convert_ifc_model` and `convert_export_result` entry points.
+- [x] `convert_ifc_model`, `convert_export_result` and `convert_export_run` entry points; the production `ExportRun` path also retains exporter notes and unread-stream records.
 - [x] Project/site/building/storey/element nodes where spatial GlobalIds are available, IFC type records retained as groups, and reusable Revit type nodes built from `element_type_ids`; storey elevations remain properties, and IFC entity-index provenance is retained.
 - [x] Element placement as a column-major Z-yaw + project-space translation; storey nodes remain identity to avoid double-applying elevation.
 - [x] Triangle extraction for `FacetedBrep` and `TriangulatedFaceSet`.
 - [x] Shared `RepresentationMap` geometry with a separate placement per referencing element; mapping-origin translation is inverted in the placement.
 - [x] Non-mesh solid/extrusion payload preservation, material RGB/transparency mapping, and exporter diagnostics serialization.
 - [x] Host references and aggregate relationships retained as source properties/diagnostics rather than guessed hierarchy transforms; storey properties, material layer/profile set definitions, opening-cut/filler metadata, and body-piece entity references are retained as serialized properties.
-- [x] Basic helper tests for transforms, triangle order and material channel decoding, plus a project/site/building/storey hierarchy regression test (added, not run).
+- [x] Basic helper tests for transforms, triangle order and material channel decoding, plus project/site/building/storey hierarchy coverage (added, not run).
+- [x] Opt-in real-file integration test using `RVT_IR_FIXTURE_PATH` and the actual `run_export` pipeline (added as ignored; not run).
 
 ## Known gaps in this first pass
 
@@ -61,6 +62,6 @@ The first conversion pass is now present in `src/lib.rs`:
 - Faceted BRep is currently imported as a triangle mesh, not as exact IR B-Rep topology. The exporter does not supply per-triangle source face IDs through this path.
 - Extrusions, revolutions, booleans, sweeps and other non-triangle shapes are retained as JSON native payloads; they are not evaluated, tessellated or editable in IR.
 - Mapping-origin handling currently applies translation only; non-identity orientation/scale is not represented by the present `RepresentationMap` model.
-- Real RVT fixture coverage is still pending.
+- Real RVT fixture coverage is still pending; an ignored integration test now provides the execution path once a licensed local fixture is supplied.
 
 The bridge is an initial, honest recovery adapter—not a claim of complete Revit fidelity. Compile and tests have not been run. Run them only when explicitly authorized.
